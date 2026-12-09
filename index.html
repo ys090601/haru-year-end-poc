@@ -15,7 +15,7 @@ const total=p=>p.scores.reduce((a,b)=>a+b,0);
 const ranks=()=>[...s.players].sort((a,b)=>total(b)-total(a)||a.id-b.id);
 const name=p=>p.name.trim()||p.id+'번 참가자';
 const db=new Promise((resolve,reject)=>{const r=indexedDB.open(key,1);r.onupgradeneeded=()=>r.result.createObjectStore('files');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
-async function saveSlides(){const d=await db;await new Promise((ok,no)=>{const t=d.transaction('files','readwrite');t.objectStore('files').put(slides,'slides');t.oncomplete=ok;t.onerror=()=>no(t.error)})}
+async function saveSlides(value=slides){const d=await db;await new Promise((ok,no)=>{const t=d.transaction('files','readwrite');t.objectStore('files').put(value,'slides');t.oncomplete=ok;t.onerror=()=>no(t.error);t.onabort=()=>no(t.error||Error('저장 작업 취소'))})}
 async function loadSlides(){const d=await db;slides=await new Promise((ok,no)=>{const r=d.transaction('files').objectStore('files').get('slides');r.onsuccess=()=>ok(r.result||[]);r.onerror=()=>no(r.error)})}
 function publish(){try{localStorage.setItem(key,JSON.stringify(s));status('점수 저장 완료')}catch{status('자동 저장 실패 — CSV를 저장하세요')}channel.postMessage({type:'state',state:s});}
 function status(t){const a=document.getElementById('status');if(a)a.textContent=t}
@@ -31,10 +31,102 @@ function drawPlayers(){const box=document.getElementById('players');box.replaceC
 function drawRanks(){const box=document.getElementById('ranks');box.replaceChildren();const sorted=ranks();sorted.forEach(p=>{const row=el('div');row.append(el('span',(sorted.findIndex(x=>total(x)===total(p))+1)+'위 · '+name(p)),el('strong',total(p)+'점'));box.append(row)})}
 function podium(){const box=el('div',undefined,'podium');box.append(el('small','2026 YEAR-END GATHERING · AWARDS'),el('h1','오늘의 TOP 3'),el('p','축하합니다!'));const grid=el('div',undefined,'podium-grid');const sorted=ranks();[1,0,2].forEach(i=>{const p=sorted[i],col=el('div',undefined,'podium-col place'+(i+1));if(p){const rank=sorted.findIndex(x=>total(x)===total(p))+1;col.append(el('div',['🏆','🥈','🥉'][rank-1]||'★','medal'),el('h2',name(p)),el('strong',total(p)+'점'),el('div',rank+'위','pedestal'))}else col.append(el('div','—','pedestal'));grid.append(col)});box.append(grid);if(sorted.length>3&&total(sorted[2])===total(sorted[3]))box.append(el('p','공동 순위: '+sorted.slice(3).filter(p=>total(p)===total(sorted[2])).map(name).join(', ')));return box}
 function drawList(){const box=document.getElementById('slideList');box.replaceChildren();slides.forEach((f,i)=>box.append(button((i+1)+'. '+f.name,()=>{s.index=i;setMode('slides')})));refreshPreview();drawMapping()}
-async function upload(files){if(!files.length)return;status('이미지 처리 중');try{const next=[];if(files.length===1&&/\.pptx$/i.test(files[0].name)){let renderer;try{const {PptxRenderer}=await import('https://esm.sh/pptx-browser@4.1.5');renderer=new PptxRenderer();await renderer.load(files[0]);if(!renderer.slideCount)throw Error('슬라이드 없음');const canvas=document.createElement('canvas');for(let i=0;i<renderer.slideCount;i++){status('PPT 변환 '+(i+1)+' / '+renderer.slideCount);await renderer.renderSlide(i,canvas,1600);next.push({name:'슬라이드 '+(i+1),data:canvas.toDataURL('image/png')})}}finally{renderer?.destroy()}}else for(const f of Array.from(files).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}))){if(!f.type.startsWith('image/'))continue;const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)});next.push({name:f.name,data})}if(!next.length)return;const old=slides;slides=next;try{await saveSlides()}catch(e){slides=old;throw e}s.index=0;s.mode='slides';s.answerMap={};publish();channel.postMessage({type:'slides'});drawList()}catch(e){status('이미지 저장 실패: '+e.message)}}
+// Import one document or an ordered image set. Commit only after all pages render.
+let importing=false;
+function importProgress(done,total,message){
+ const p=document.getElementById('importProgress'), label=document.getElementById('importLabel');
+ if(p){p.hidden=false;if(total>0){p.max=total;p.value=done}else p.removeAttribute('value')}
+ if(label)label.textContent=message;
+}
+function readImage(file){return new Promise((resolve,reject)=>{
+ const reader=new FileReader();reader.onerror=()=>reject(Error('파일 읽기 실패: '+file.name));
+ reader.onload=()=>{const image=new Image();image.onload=()=>resolve(reader.result);
+ image.onerror=()=>reject(Error('이미지 디코딩 실패: '+file.name));image.src=reader.result};
+ reader.readAsDataURL(file);
+})}
+async function importDeck(file,kind,next){
+ let renderer, task, pdf;
+ try{
+  importProgress(0,0,kind+' 변환기 불러오는 중…');
+  if(kind==='PPTX'){
+   const {PptxRenderer}=await import('https://esm.sh/pptx-browser@4.1.5');
+   renderer=new PptxRenderer();await renderer.load(file);
+   const count=renderer.slideCount;if(!Number.isInteger(count)||count<1)throw Error('슬라이드 없음');
+   for(let i=0;i<count;i++){
+    importProgress(i,count,'PPTX 변환 '+(i+1)+' / '+count);
+    const canvas=document.createElement('canvas');
+    try{await renderer.renderSlide(i,canvas,1600);
+     if(!canvas.width||!canvas.height)throw Error('빈 캔버스');
+     const data=canvas.toDataURL('image/png');if(data==='data:,')throw Error('이미지 생성 실패');
+     next.push({name:'슬라이드 '+(i+1),data});
+    }catch(e){throw Error('PPTX '+(i+1)+'번 슬라이드: '+e.message)}
+    finally{canvas.width=0;canvas.height=0}
+    importProgress(i+1,count,'PPTX 변환 '+(i+1)+' / '+count);
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }else{
+   const lib=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+   lib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+   task=lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,
+    cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/cmaps/',cMapPacked:true,
+    standardFontDataUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/standard_fonts/'});
+   pdf=await task.promise;
+   if(!pdf.numPages)throw Error('PDF 페이지 없음');
+   for(let i=1;i<=pdf.numPages;i++){
+    importProgress(i-1,pdf.numPages,'PDF 변환 '+i+' / '+pdf.numPages);
+    let page;const canvas=document.createElement('canvas');
+    try{page=await pdf.getPage(i);const base=page.getViewport({scale:1});
+     const viewport=page.getViewport({scale:1600/base.width});
+     canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+     await page.render({canvasContext:canvas.getContext('2d'),viewport,background:'white'}).promise;
+     const data=canvas.toDataURL('image/png');if(data==='data:,')throw Error('이미지 생성 실패');
+     next.push({name:'슬라이드 '+i,data});
+    }catch(e){throw Error('PDF '+i+'번 페이지: '+e.message)}
+    finally{page?.cleanup();canvas.width=0;canvas.height=0}
+    importProgress(i,pdf.numPages,'PDF 변환 '+i+' / '+pdf.numPages);
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }
+ }finally{
+  try{renderer?.destroy()}catch(e){console.warn('PPTX cleanup',e)}
+  try{if(task)await task.destroy()}catch(e){console.warn('PDF cleanup',e)}
+ }
+}
+async function upload(files){
+ if(importing||!files.length)return;
+ const input=document.getElementById('upload'), selected=Array.from(files);
+ importing=true;if(input)input.disabled=true;
+ let committed=false;
+ try{
+  const docs=selected.filter(f=>/\.(pptx|pdf)$/i.test(f.name));
+  if(docs.length&&(selected.length!==1||docs.length!==1))throw Error('PPTX 또는 PDF는 한 번에 파일 한 개만 선택하세요.');
+  if(!docs.length&&selected.some(f=>!f.type.startsWith('image/')&&!/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name)))throw Error('PPTX, PDF 또는 이미지 파일만 선택하세요.');
+  if(slides.length&&!confirm('새 자료를 등록하면 기존 슬라이드와 정답 연결이 교체됩니다. 참가자 및 점수는 유지됩니다. 계속할까요?')){
+   importProgress(0,1,'자료 등록 취소 — 기존 자료 유지');return;
+  }
+  const next=[];
+  if(docs.length)await importDeck(docs[0],/\.pdf$/i.test(docs[0].name)?'PDF':'PPTX',next);
+  else{
+   const ordered=selected.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+   for(let i=0;i<ordered.length;i++){
+    importProgress(i,ordered.length,'이미지 처리 '+(i+1)+' / '+ordered.length);
+    next.push({name:ordered[i].name,data:await readImage(ordered[i])});
+   }
+  }
+  if(!next.length)throw Error('등록할 슬라이드가 없습니다.');
+  importProgress(0,0,'슬라이드 저장 중…');
+  await saveSlides(next);
+  committed=true;slides=next;s.index=0;s.mode='slides';s.answerMap={};publish();
+  channel.postMessage({type:'slides'});drawList();
+  importProgress(next.length,next.length,next.length+'장 등록 완료 — 전체 슬라이드를 확인하세요.');
+ }catch(e){
+  const msg=(committed?'자료 저장 후 화면 갱신 오류 — 새로고침하여 확인: ':'자료 등록 실패 — 기존 자료와 점수 유지: ')+(e?.message||String(e));
+  importProgress(0,1,msg);status(msg);
+ }finally{importing=false;if(input){input.disabled=false;input.value=''}}
+}
 function drawMapping(){const box=document.getElementById('mapping');if(!box)return;box.replaceChildren();const sel=el('select');const empty=el('option','정답 슬라이드 선택');empty.value='';sel.append(empty);slides.forEach((f,i)=>{if(i===s.index)return;const o=el('option',(i+1)+'번 · '+f.name);o.value=String(i);sel.append(o)});sel.value=String(s.answerMap[s.index]??'');sel.onchange=()=>{if(sel.value==='')delete s.answerMap[s.index];else s.answerMap[s.index]=Number(sel.value);publish()};box.append(el('span','현재 문제 '+(s.index+1)+'번'),sel,button('연결된 정답 공개',()=>{const i=s.answerMap[s.index];if(Number.isInteger(i)&&slides[i]){s.index=i;setMode('slides');drawMapping()}else status('정답 슬라이드를 먼저 선택하세요')},true));}
 function openAudience(){popup=window.open(location.pathname+'?audience=1','haruAudience','popup,width=1100,height=700');if(!popup)status('팝업 차단을 해제해 주세요')}
-function drawHost(){app.innerHTML='<header><div><small>2026 YEAR-END GATHERING · PoC</small><h1>하루, 이야기 송년회 운영</h1></div><div class="bar" id="head"></div></header><main><section><h2>발표 화면 제어</h2><div class="preview" id="preview"></div><div class="bar" id="nav"><strong id="slideNo"></strong></div><label>발표 자료 등록 (PPTX 또는 PNG/JPG)<br><input id="upload" type="file" accept=".pptx,image/*" multiple></label><p class="muted">PPTX 한 개 또는 이미지 여러 장을 선택하세요. 새 등록은 기존 슬라이드와 정답 연결을 교체합니다. PPT 변환은 최초 인터넷 연결이 필요합니다.</p><div class="list" id="slideList"></div><hr><h3>문제 → 정답 슬라이드 연결</h3><div class="bar" id="mapping"></div><div class="bar" id="answerNav"></div><hr><h3>정답 및 순위 공개</h3><div class="bar"><input id="answer" placeholder="공개할 정답"><span id="reveal"></span></div><div class="bar" id="modes"></div><h3>실시간 순위 (운영진용)</h3><div class="ranking" id="ranks"></div></section><section><h2>참가자 점수 관리</h2><div class="bar"><label>인원 <input id="count" type="number" min="1" max="100" style="width:75px"></label><span id="apply"></span><label>게임 <select id="game"></select></label><label>배점 <input id="points" type="number" min="1" max="1000" value="1" style="width:75px"></label></div><div class="players" id="players"></div><div class="bar" id="actions"></div><p id="status">자동 저장 사용</p></section></main>';
+function drawHost(){app.innerHTML='<header><div><small>2026 YEAR-END GATHERING · PoC</small><h1>하루, 이야기 송년회 운영</h1></div><div class="bar" id="head"></div></header><main><section><h2>발표 화면 제어</h2><div class="preview" id="preview"></div><div class="bar" id="nav"><strong id="slideNo"></strong></div><label>발표 자료 등록 (PDF / PPTX / PNG·JPG)<br><input id="upload" type="file" accept=".pdf,.pptx,image/*" multiple></label><p class="muted">PDF(권장), PPTX 한 개 또는 이미지 여러 장을 선택하세요. 새 등록은 기존 슬라이드와 정답 연결만 교체합니다. PDF/PPTX 변환 시 인터넷 연결이 필요할 수 있습니다.</p><progress id="importProgress" hidden max="1" value="0" style="width:100%"></progress><p id="importLabel" role="status" aria-live="polite" class="muted"></p><div class="list" id="slideList"></div><hr><h3>문제 → 정답 슬라이드 연결</h3><div class="bar" id="mapping"></div><div class="bar" id="answerNav"></div><hr><h3>정답 및 순위 공개</h3><div class="bar"><input id="answer" placeholder="공개할 정답"><span id="reveal"></span></div><div class="bar" id="modes"></div><h3>실시간 순위 (운영진용)</h3><div class="ranking" id="ranks"></div></section><section><h2>참가자 점수 관리</h2><div class="bar"><label>인원 <input id="count" type="number" min="1" max="100" style="width:75px"></label><span id="apply"></span><label>게임 <select id="game"></select></label><label>배점 <input id="points" type="number" min="1" max="1000" value="1" style="width:75px"></label></div><div class="players" id="players"></div><div class="bar" id="actions"></div><p id="status">자동 저장 사용</p></section></main>';
 const $=id=>document.getElementById(id);$('head').append(button('참가자 화면 열기',openAudience,true),button('화면 맞춤 / 채우기',()=>{s.fit=s.fit==='cover'?'contain':'cover';publish();status(s.fit==='cover'?'화면 채우기 (가장자리 잘릴 수 있음)':'비율 유지 맞춤')}),button('CSV 저장',csv));$('nav').append(button('◀ 이전',()=>move(-1)),button('다음 ▶',()=>move(1),true));$('upload').onchange=e=>upload(e.target.files);$('answer').value=s.answer;$('reveal').append(button('정답 공개',()=>{s.answer=$('answer').value;setMode('answer')},true));$('modes').append(button('슬라이드 복귀',()=>setMode('slides')),button('TOP 3 공개',()=>{s.top=true;setMode('ranking')},true),button('전체 순위 공개',()=>{s.top=false;setMode('ranking')},true));$('count').value=s.players.length;$('apply').append(button('인원 적용',()=>{const n=Number($('count').value);if(!Number.isInteger(n)||n<1||n>100)return;if(n<s.players.length&&!confirm('제외되는 참가자의 점수가 삭제됩니다. 계속할까요?'))return;s.players=Array.from({length:n},(_,i)=>s.players[i]||{id:i+1,name:'',scores:[0,0,0]});publish();drawPlayers();drawRanks()}));games.forEach((g,i)=>{const o=el('option',g);o.value=i;$('game').append(o)});$('game').value=s.game;$('game').onchange=e=>{s.game=Number(e.target.value);publish();drawPlayers()};$('actions').append(button('점수 초기화',()=>{if(confirm('모든 게임 점수를 0으로 초기화할까요?')){s.players.forEach(p=>p.scores=[0,0,0]);publish();drawPlayers();drawRanks()}}));drawPlayers();drawRanks();drawList();}
 channel.onmessage=async e=>{if(!audience)return;if(e.data.type==='state'){s=e.data.state;drawAudience()}if(e.data.type==='slides'){await loadSlides();drawAudience()}};window.addEventListener('storage',e=>{if(audience&&e.key===key&&e.newValue){s=JSON.parse(e.newValue);drawAudience()}});if(audience){drawAudience();document.addEventListener('dblclick',()=>document.documentElement.requestFullscreen?.());document.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='f')document.documentElement.requestFullscreen?.()});}else{drawHost();document.addEventListener('keydown',e=>{if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(e.target.tagName))return;if(e.key==='ArrowRight')move(1);if(e.key==='ArrowLeft')move(-1)})}
 loadSlides().then(()=>audience?drawAudience():drawList()).catch(()=>status('슬라이드 저장소에 접근할 수 없습니다.'));
