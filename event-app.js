@@ -32,24 +32,30 @@ function rankView(p){
 function view(p){if(p.mode==='slide')return image(p.data,p.fit);if(p.mode==='answer')return stage('정답 공개',p.text||'정답');if(p.mode==='ranking')return rankView(p);return stage('하루, 이야기 송년회','잠시만 기다려 주세요.')}
 function packet(p){return C.validProjection(p)}
 if(audience){
- const client=C.id();let epoch=null,seq=-1,last=0,connected=false;
+ const client=C.id();let epoch=null,seq=-1,last=0,connected=false,renderedSeq=-1,generation=0;
  app.className='audience';
- function render(p){
-  app.replaceChildren(view(p));const b=button('전체화면',()=>full().catch(e=>{b.textContent='전체화면 실패 · 창 최대화';b.title=err(e)}));b.className='fullscreen';app.append(b);
+ function ack(){channel.postMessage({type:'ack',client,epoch,seq})}
+ function render(p,shouldAck=false){
+  const g=++generation,node=view(p);app.replaceChildren(node);const b=button('전체화면',()=>full().catch(e=>{b.textContent='전체화면 실패 · 창 최대화';b.title=err(e)}));b.className='fullscreen';app.append(b);
+  if(!shouldAck)return;
+  const ready=()=>{if(g!==generation||!connected||renderedSeq===seq)return;renderedSeq=seq;ack()};
+  const bad=()=>{if(g!==generation||!connected)return;renderedSeq=-1;render(wait());channel.postMessage({type:'outputError',client,epoch,seq})};
+  if(p.mode==='slide'){node.onload=ready;node.onerror=bad;if(node.complete){if(node.naturalWidth>0)ready();else bad()}}
+  else ready();
  }
  function hello(){channel.postMessage({type:'hello',client})}
- function safe(){connected=false;epoch=null;seq=-1;render(wait());hello()}
+ function safe(){connected=false;epoch=null;seq=-1;renderedSeq=-1;render(wait());hello()}
  render(wait());
  channel.onmessage=e=>{
   const m=e.data;if(!m||typeof m!=='object')return;
   if(m.type==='welcome'&&m.client===client&&typeof m.epoch==='string'&&C.int(m.seq,0,Number.MAX_SAFE_INTEGER)){
-   epoch=m.epoch;seq=m.seq;connected=true;last=Date.now();render(wait());channel.postMessage({type:'ack',client,epoch,seq});return;
+   epoch=m.epoch;seq=m.seq;renderedSeq=-1;connected=true;last=Date.now();render(wait(),true);return;
   }
   if(!connected||m.epoch!==epoch)return;
   if(m.type==='public'&&C.int(m.seq,0,Number.MAX_SAFE_INTEGER)&&m.seq>seq&&packet(m.payload)){
-   seq=m.seq;last=Date.now();render(m.payload);channel.postMessage({type:'ack',client,epoch,seq});
+   seq=m.seq;last=Date.now();render(m.payload,true);
   }else if(m.type==='heartbeat'){
-   if(m.seq!==seq){safe();return}last=Date.now();channel.postMessage({type:'ack',client,epoch,seq});
+   if(m.seq!==seq){safe();return}last=Date.now();if(renderedSeq===seq)ack();
   }else if(m.type==='closed')safe();
  };
  setInterval(()=>{if(!connected||Date.now()-last>8000)safe()},2500);
@@ -131,10 +137,14 @@ function drawData(){ $('count').value=s.players.length;$('game').value=s.game;$(
 function doCSV(){
  const a=el('a');a.href=URL.createObjectURL(new Blob([C.csv(s)],{type:'text/csv;charset=utf-8'}));a.download='haru-scores.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
-function publishSlide(){
+async function publishSlide(){
  if(!deck.slides[preview])return status('자료가 없습니다');
  if(C.isAnswer(s,preview))return status('정답 슬라이드는 일반 송출할 수 없습니다. 연결된 문제의 정답 공개를 사용하세요.');
- awardRows=null;awardStep=0;show(C.projection('slide',s.fit,{data:deck.slides[preview].data}));
+ const i=preview,intent=seq;
+ if(await change(n=>n.index=i,{redraw:false})){
+  if(seq!==intent)return status('공개 요청 취소 — TV 대기/재연결 이후 다시 공개하세요.');
+  awardRows=null;awardStep=0;show(C.projection('slide',s.fit,{data:deck.slides[i].data}));
+ }
 }
 function publishAnswer(){
  const i=s.answerMap[preview];
@@ -169,7 +179,7 @@ function drawHost(){
   }catch(e){status(err(e))}
  }));
  $('answer').value=s.answer;
- $('reveal').append(button('텍스트 정답 공개',async()=>{const v=$('answer').value;if(!v.trim())return status('정답 텍스트를 입력하세요');if(!confirm('텍스트 정답을 TV에 공개할까요?'))return;if(await change(n=>n.answer=v,{redraw:false})){awardRows=null;awardStep=0;show(C.projection('answer',s.fit,{text:v}))}},true));
+ $('reveal').append(button('텍스트 정답 공개',async()=>{const v=$('answer').value;if(!v.trim())return status('정답 텍스트를 입력하세요');if(!confirm('텍스트 정답을 TV에 공개할까요?'))return;const intent=seq;if(await change(n=>n.answer=v,{redraw:false})){if(seq!==intent)return status('공개 요청 취소 — 다시 명시 공개하세요.');awardRows=null;awardStep=0;show(C.projection('answer',s.fit,{text:v}))}},true));
  $('modes').append(button('슬라이드 복귀(명시 송출)',publishSlide),button('전체 순위 공개',()=>{awardRows=null;show(C.projection('ranking',s.fit,{top:false,rows:C.rank(s.players)}))},true),button('TOP 3 시작 (3→2→1)',startAwards,true),button('다음 등수 공개',()=>nextAward()),button('TOP 3 전체 공개',()=>{if(!awardRows)awardRows=C.topRows(C.rank(s.players));nextAward(true)}));
  $('apply').append(button('인원 적용',()=>{const n=Number($('count').value);if(n<s.players.length&&!confirm('제외되는 참가자의 점수가 삭제됩니다. 계속할까요?'))return;change(x=>C.resize(x,n))}));
  C.GAMES.forEach((g,i)=>{const o=el('option',g);o.value=i;$('game').append(o)});
@@ -289,6 +299,7 @@ async function host(lock){
   if(m.type==='hello'&&typeof m.client==='string'&&m.client.length<=100){
    client=m.client;ack=Date.now();safeTV();channel.postMessage({type:'welcome',client,epoch,seq});connectStatus();
   }else if(m.type==='ack'&&m.client===client&&m.epoch===epoch&&m.seq===seq){ack=Date.now();ackSeq=seq;connectStatus()}
+  else if(m.type==='outputError'&&m.client===client&&m.epoch===epoch&&m.seq===seq){safeTV();status('참가자 이미지 출력 오류 — TV 대기. 원본과 자료를 확인하세요.')}
  };
  setInterval(()=>{if(closed)return;try{channel.postMessage({type:'heartbeat',epoch,seq});connectStatus()}catch{}},2000);
  window.addEventListener('pagehide',()=>{closed=true;try{channel.postMessage({type:'closed',epoch})}catch{};db.close()},{once:true});

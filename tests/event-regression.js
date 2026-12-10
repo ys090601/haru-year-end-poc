@@ -27,7 +27,7 @@ async function run(coreSrc,appSrc){
   return {db,api};
  }
  class N{
-  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.id='';this._value='';this.textContent='';this.disabled=false;this.style={};this.attrs={};this.classList={toggle(){}}}
+  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.id='';this._value='';this.textContent='';this.disabled=false;this.style={};this.attrs={};this.classList={toggle(){}};if(tag==='img'){this.complete=true;this.naturalWidth=1600}}
   set value(v){this._value=String(v)}get value(){return this._value}
   append(...x){this.children.push(...x)}
   replaceChildren(...x){this.children=x}
@@ -94,6 +94,9 @@ async function run(coreSrc,appSrc){
  await check('X05',async()=>{const before=prior();store.db.failNext();await h.click('+ 점수');eq(prior(),before,'score commit failure no change');assert(h.ids.saveStatus.textContent.includes('저장 실패'),'score error persistent');assert(b.messages.filter(m=>m.type==='public').at(-1).payload.mode==='wait','failure safe TV')});
  await check('X06',async()=>{const s=C.defaults('d');s.players[0].scores=[1,2,3];C.resize(s,1);eq(s.players[0].scores,[1,2,3],'resize retains existing');let refused=false;try{C.undo(s)}catch{refused=true}assert(refused,'barrier undo rejected');C.reset(s);eq(s.players[0].scores,[0,0,0],'reset')});
  await check('X07',async()=>{let rejected=false;try{C.checkInput([file('huge.png',{size:C.LIMITS.imageBytes+1})])}catch{rejected=true}assert(rejected,'file bound');rejected=false;try{C.checkPixels(8192,8192)}catch{rejected=true}assert(rejected,'pixel bound')});
+ await check('X08',async()=>{const h2=context(store,b,{audience:true});await flush(120);assert(!h2.ids.saveStatus,'audience has no writer');await h.click('◀ 이전 준비');await h.click('준비 슬라이드 송출');assert(h.ids.connection.textContent.includes('수신 확인'),'image ACK');eq(state().index,0,'last sent question persisted');const restored=await C.boot(store.db,()=>null);eq(restored.state.index,0,'restore selected question')});
+ await check('X09',async()=>{const isolated=fakeDB();isolated.db.records.set('slides',[slide('orphan')]);let refused=false;try{await C.boot(isolated.db,()=>null)}catch{refused=true}assert(refused&&!isolated.db.records.has(C.STATE),'legacy slides without state blocked')});
+ await check('X10',async()=>{const before=prior();h.ids.batchMap.value='1:2';await h.click('일괄 연결 검토·적용');eq(state().answerMap,{0:1},'batch apply');h.flags.confirm=false;h.ids.batchMap.value='2:1';await h.click('일괄 연결 검토·적용');h.flags.confirm=true;eq(state().answerMap,{0:1},'batch cancel');assert(deck().id===before[1].id,'deck unchanged');await h.click('TOP 3 시작 (3→2→1)');let pub=b.messages.filter(m=>m.type==='public').at(-1).payload;assert(pub.top&&pub.rows.every(x=>x.rank>=3),'rank3 only');await h.click('다음 등수 공개');pub=b.messages.filter(m=>m.type==='public').at(-1).payload;assert(pub.rows.every(x=>x.rank>=2),'rank2 step');await h.click('TOP 3 전체 공개');pub=b.messages.filter(m=>m.type==='public').at(-1).payload;eq(pub.rows,C.projection('ranking',state().fit,{top:true,rows:C.topRows(C.rank(state().players))}).rows,'skip all')});
  return out;
 }
 if(typeof module!=='undefined'&&module.exports){module.exports=run;if(require.main===module){const fs=require('node:fs'),path=require('node:path'),dir=path.join(__dirname,'..');run(fs.readFileSync(path.join(dir,'event-core.js'),'utf8'),fs.readFileSync(path.join(dir,'event-app.js'),'utf8')).then(r=>{console.table(r);if(r.some(x=>x.result!=='PASS'))process.exitCode=1}).catch(e=>{console.error(e);process.exitCode=1})}}

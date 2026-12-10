@@ -33,6 +33,7 @@ function validate(s,n){
 }
 function migrate(raw,slides,deckId=id()){
  validateSlides(slides);const d=defaults(deckId);
+ if((raw===null||raw===undefined)&&slides.length)fail('기존 슬라이드는 있으나 상태가 누락됨 — 자동 초기화 금지');
  if(raw!==null&&raw!==undefined){
   let v;try{v=JSON.parse(raw)}catch{fail('기존 LocalStorage JSON 손상 — 기존 데이터 보존')}
   if(!v||typeof v!=='object'||Array.isArray(v)||!Array.isArray(v.players))fail('기존 저장 상태 손상 — 기존 데이터 보존');
