@@ -83,8 +83,10 @@ async function change(mut,{newDeck=null,redraw=true,success='저장 완료'}={})
  try{
   const n=C.clone(s);mut(n);await C.commit(db,s,n,newDeck,deck);
   s=n;if(newDeck)deck=newDeck;
-  saveStatus(success);if(redraw)drawData();return true;
- }catch(e){saveStatus('저장 실패 — 이전 확정 상태 유지: '+err(e),true);return false}
+  saveStatus(success);
+  if(redraw){try{drawData()}catch(e){closed=true;safeTV();saveStatus('저장은 완료되었으나 화면 갱신 실패 — 새로고침하여 확인: '+err(e),true);return false}}
+  return true;
+ }catch(e){safeTV();saveStatus('저장 실패 — 이전 확정 상태 유지: '+err(e),true);return false}
  finally{busy=false;controls()}
 }
 function show(p){if(busy||importing||closed)return;try{announce(p)}catch(e){safeTV();status('송출 실패: '+err(e))}}
@@ -132,12 +134,12 @@ function doCSV(){
 function publishSlide(){
  if(!deck.slides[preview])return status('자료가 없습니다');
  if(C.isAnswer(s,preview))return status('정답 슬라이드는 일반 송출할 수 없습니다. 연결된 문제의 정답 공개를 사용하세요.');
- show(C.projection('slide',s.fit,{data:deck.slides[preview].data}));
+ awardRows=null;awardStep=0;show(C.projection('slide',s.fit,{data:deck.slides[preview].data}));
 }
 function publishAnswer(){
  const i=s.answerMap[preview];
  if(!Number.isInteger(i)||!deck.slides[i])return status('현재 준비 문제의 정답 연결을 먼저 저장하세요.');
- if(confirm('연결된 '+(i+1)+'번 정답을 TV에 공개할까요?'))show(C.projection('slide',s.fit,{data:deck.slides[i].data}));
+ if(confirm('연결된 '+(i+1)+'번 정답을 TV에 공개할까요?')){awardRows=null;awardStep=0;show(C.projection('slide',s.fit,{data:deck.slides[i].data}))}
 }
 function startAwards(){
  awardRows=C.topRows(C.rank(s.players));awardStep=0;nextAward();
@@ -167,7 +169,7 @@ function drawHost(){
   }catch(e){status(err(e))}
  }));
  $('answer').value=s.answer;
- $('reveal').append(button('텍스트 정답 공개',async()=>{const v=$('answer').value;if(!v.trim())return status('정답 텍스트를 입력하세요');if(!confirm('텍스트 정답을 TV에 공개할까요?'))return;if(await change(n=>n.answer=v,{redraw:false}))show(C.projection('answer',s.fit,{text:v}))},true));
+ $('reveal').append(button('텍스트 정답 공개',async()=>{const v=$('answer').value;if(!v.trim())return status('정답 텍스트를 입력하세요');if(!confirm('텍스트 정답을 TV에 공개할까요?'))return;if(await change(n=>n.answer=v,{redraw:false})){awardRows=null;awardStep=0;show(C.projection('answer',s.fit,{text:v}))}},true));
  $('modes').append(button('슬라이드 복귀(명시 송출)',publishSlide),button('전체 순위 공개',()=>{awardRows=null;show(C.projection('ranking',s.fit,{top:false,rows:C.rank(s.players)}))},true),button('TOP 3 시작 (3→2→1)',startAwards,true),button('다음 등수 공개',()=>nextAward()),button('TOP 3 전체 공개',()=>{if(!awardRows)awardRows=C.topRows(C.rank(s.players));nextAward(true)}));
  $('apply').append(button('인원 적용',()=>{const n=Number($('count').value);if(n<s.players.length&&!confirm('제외되는 참가자의 점수가 삭제됩니다. 계속할까요?'))return;change(x=>C.resize(x,n))}));
  C.GAMES.forEach((g,i)=>{const o=el('option',g);o.value=i;$('game').append(o)});
@@ -268,7 +270,9 @@ async function upload(files){
   const nd={id:C.id(),slides:next};
   const ok=await change(n=>Object.assign(n,C.replacement(n,nd.id)),{newDeck:nd,redraw:false,success:'자료 및 상태 저장 완료'});
   if(!ok){progress(0,1,'저장 실패 — 기존 자료 및 정답 연결 유지');return}
-  preview=0;$('answer').value='';safeTV();drawData();progress(next.length,next.length,next.length+'장 등록 완료 — TV 대기, 원본 비교 필요');
+  preview=0;$('answer').value='';safeTV();
+  try{drawData();progress(next.length,next.length,next.length+'장 등록 완료 — TV 대기, 원본 비교 필요')}
+  catch(e){closed=true;saveStatus('자료 저장 완료 후 화면 갱신 실패 — 새로고침하여 확인',true);progress(0,1,'저장 후 화면 오류: '+err(e));}
  }catch(e){
   progress(0,1,'자료 등록 실패/취소 — 기존 자료 유지: '+err(e)+' · PDF/PNG/JPG 대체 경로를 확인하세요.');
   if(work&&!settled){importBlocked=true;work.then(()=>{},()=>{}).finally(()=>{importBlocked=false;controls()});status('변환 작업 정리 중에는 재등록할 수 없습니다. 계속 멈추면 새로고침하세요.')}

@@ -100,8 +100,10 @@ function openDB(api){
 }
 function readDB(db){
  return new Promise((ok,no)=>{
-  const t=db.transaction('files','readonly'),os=t.objectStore('files'),a=os.get(STATE),b=os.get(DECK),c=os.get('slides');
-  t.oncomplete=()=>ok({state:a.result,deck:b.result,legacy:c.result});t.onerror=()=>no(t.error||Error('저장소 읽기 실패'));t.onabort=()=>no(t.error||Error('저장소 읽기 취소'));
+  const t=db.transaction('files','readonly'),os=t.objectStore('files'),a=os.get(STATE),b=os.get(DECK);let c,done=0;
+  function check(){if(++done===2&&a.result===undefined&&b.result===undefined)c=os.get('slides')}
+  a.onsuccess=check;b.onsuccess=check;
+  t.oncomplete=()=>ok({state:a.result,deck:b.result,legacy:c?.result});t.onerror=()=>no(t.error||Error('저장소 읽기 실패'));t.onabort=()=>no(t.error||Error('저장소 읽기 취소'));
  });
 }
 function writeDB(db,expected,next,deck){
