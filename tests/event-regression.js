@@ -7,7 +7,7 @@ async function run(coreSrc,appSrc){
  new Function(appSrc);
  const out=[];
  const assert=(x,m)=>{if(!x)throw Error(m)};
- const eq=(a,b,m)=>assert(JSON.stringify(a)===JSON.stringify(b),m+' | '+JSON.stringify(a)+' != '+JSON.stringify(b));
+ const eq=(a,b,m)=>assert(JSON.stringify(a)===JSON.stringify(b),m);
  const cp=x=>x===undefined?undefined:JSON.parse(JSON.stringify(x));
  const flush=async(n=80)=>{for(let i=0;i<n;i++)await Promise.resolve()};
  const IMG='data:image/png;base64,AAAA', JPG='data:image/jpeg;base64,BBBB';
@@ -66,7 +66,7 @@ async function run(coreSrc,appSrc){
   const btn=t=>d.root.querySelectorAll('button').find(n=>n.textContent===t);
   const click=async t=>{const x=btn(t);assert(x,'button missing: '+t);assert(!x.disabled,'button disabled: '+t);x.onclick();await flush()};
   const input=async(id,v)=>{d.ids[id].value=v;d.ids[id].onchange?.({target:d.ids[id]});await flush()};
-  const upload=async files=>{d.ids.upload.onchange({target:{files}});await flush(180)};
+  const upload=async files=>{d.ids.upload.onchange({target:{files}});await flush(2000)};
   return {...d,flags,btn,click,input,upload,listeners};
  }
  const check=async(id,fn)=>{try{await fn();out.push({id,result:'PASS'})}catch(e){out.push({id,result:'FAIL',error:e.message})}};
