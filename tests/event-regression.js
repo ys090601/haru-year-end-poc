@@ -110,7 +110,7 @@ async function run(coreSrc,appSrc){
   let refused=false;try{await C.boot(isolated.db,()=>JSON.stringify(v))}catch{refused=true}
   assert(refused&&!isolated.db.records.has(C.STATE),'invalid base64 migration blocked');eq(isolated.db.records.get('slides'),bad,'original retained');
   assert(!C.safeImage('data:image/png;base64,AAAA')&&!C.safeImage('data:image/jpeg;base64,'+IMG.split(',')[1]),'wrong signatures');
-  assert(!C.safeImage('data:image/png;base64,A===')&&!C.safeImage(JPG.slice(0,-3)+'R=='),'invalid padding bits');
+  assert(!C.safeImage('data:image/png;base64,A===')&&!C.safeImage(JPG.slice(0,-3)+'R==')&&!C.safeImage(IMG+'\n'),'invalid padding bits or trailing newline');
  });
  await check('D07',async()=>{
   const before=state().players[0].scores[state().game],input=h.ids.players.querySelectorAll('input')[0],plus=h.btn('+ 점수'),points=state().points[state().game];
@@ -133,6 +133,17 @@ async function run(coreSrc,appSrc){
   c.ids.upload.onchange({target:{files:[file('wait.png')]}});await flush(300);assert(c.ids.importLabel.textContent.includes('저장 공간'),'estimate phase visible');
   const timeout=[...c.timers.values()].find(x=>x.ms===C.LIMITS.estimateMs);assert(timeout,'estimate watchdog installed');timeout.fn();await flush(200);
   eq([isolated.db.records.get(C.STATE),isolated.db.records.get(C.DECK)],before,'estimate timeout preserves data');assert(c.ids.importLabel.textContent.includes('시간 초과')&&!c.ids.upload.disabled,'timeout clear and retry possible');
+ });
+ await check('Q08b',async()=>{
+  // Drive the exact write watchdog with a manual clock; do not resolve until abort is observed.
+  const timers=new Map();let count=0;
+  const core2=new Function('setTimeout','clearTimeout',coreSrc+';return globalThis.HaruCore')((fn,ms)=>{timers.set(++count,{fn,ms});return count},id=>timers.delete(id));
+  const t={objectStore:()=>({get:()=>({})}),abort(){this.abortRequested=true}};
+  let outcome='pending';const pending=core2.writeDB({transaction:()=>t},null,core2.defaults('d'),null).then(()=>outcome='success',e=>outcome=e.message);
+  const timeout=[...timers.values()].find(x=>x.ms===core2.LIMITS.writeMs);assert(timeout,'write watchdog');timeout.fn();await flush();
+  assert(t.abortRequested&&outcome==='pending','request abort without pretending transaction finished');
+  t.onabort();await pending;assert(outcome.includes('시간 초과')&&timers.size===0,'abort outcome confirmed');
+  globalThis.HaruCore=C;
  });
  await check('D08',async()=>{
   const before=prior();h.listeners.pagehide();h.listeners.pageshow({persisted:true});

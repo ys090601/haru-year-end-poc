@@ -118,7 +118,7 @@ function show(p){if(busy||importing||closed)return;try{announce(p)}catch(e){safe
 function openAudience(){
  try{popup=window.open(location.pathname+'?audience=1','haruAudience','popup,width=1100,height=700');if(!popup)status('팝업 차단: 같은 주소에 ?audience=1을 붙여 새 창으로 열어 주세요.')}catch(e){status('참가자 창 오류: '+err(e))}
 }
-function move(d){if(busy||importing)return;preview=Math.max(0,Math.min(deck.slides.length-1,preview+d));drawPreview()}
+function move(d){if(closed||busy||importing)return;preview=Math.max(0,Math.min(deck.slides.length-1,preview+d));drawPreview()}
 function drawPreview(){
  const f=deck.slides[preview],box=$('preview');box.replaceChildren(f?image(f.data,s.fit):el('div','발표 자료를 등록해 주세요'));
  $('slideNo').textContent=(deck.slides.length?preview+1:0)+' / '+deck.slides.length+(C.isAnswer(s,preview)?' · 정답(일반 송출 차단)':' · 준비');
@@ -157,7 +157,7 @@ function drawPlayers(){
     finally{scoreQueued=false;controls()}
    }
    if(closed||busy||importing||s.game!==game){status('점수 미반영 — 현재 게임 및 저장 상태를 확인하세요');return}
-   await change(n=>{n.points[game]=v;C.adjust(n,p.id,sign,v)});
+   if(await change(n=>{n.points[game]=v;C.adjust(n,p.id,sign,v)}))status('점수 저장 완료 · '+p.id+'번 참가자');
   }
   const minus=button('−',()=>adj(-1)),plus=button('+ 점수',()=>adj(1),true);
   minus.dataset.scoreButton=plus.dataset.scoreButton='1';
@@ -231,9 +231,9 @@ function drawHost(){
  document.addEventListener('keydown',e=>{if(['INPUT','SELECT','TEXTAREA','BUTTON','SUMMARY'].includes(e.target.tagName))return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();move(e.key==='ArrowRight'?1:-1)}});
 }
 function progress(done,total,message){
- const p=$('importProgress');p.hidden=false;if(total){p.max=total;p.value=done}else p.removeAttribute('value');$('importLabel').textContent=message;
+ const p=$('importProgress');if(closed||!p||!$('importLabel'))return;p.hidden=false;if(total){p.max=total;p.value=done}else p.removeAttribute('value');$('importLabel').textContent=message;
 }
-function guard(t){if(t.cancelled)throw Error('변환 취소/시간 초과 — 기존 자료 유지')}
+function guard(t){if(closed||t.cancelled)throw Error('변환 취소/시간 초과 — 기존 자료 유지')}
 function push(next,name,data,t){
  guard(t);if(!C.safeImage(data))throw Error('유효한 이미지 생성 실패');
  t.chars+=data.length;if(t.chars>C.LIMITS.dataChars)throw Error('변환 자료 총량 한도 초과');
@@ -333,7 +333,7 @@ async function upload(files){
  }catch(e){
   progress(0,1,'자료 등록 실패/취소 — 기존 자료 유지: '+err(e)+' · PDF/PNG/JPG 대체 경로를 확인하세요.');
   if(work&&!settled){importBlocked=true;work.then(()=>{},()=>{}).finally(()=>{importBlocked=false;controls()});status('변환 작업 정리 중에는 재등록할 수 없습니다. 계속 멈추면 새로고침하세요.')}
- }finally{clearTimeout(timer);importing=false;importToken=null;$('upload').value='';controls()}
+ }finally{clearTimeout(timer);importing=false;importToken=null;if($('upload'))$('upload').value='';controls()}
 }
 async function host(lock){
  if(!lock){app.replaceChildren(stage('다른 진행자 창이 열려 있습니다','기존 진행자 창을 닫은 뒤 새로고침하세요. 이 창은 저장하지 않습니다.'));return}
@@ -341,7 +341,7 @@ async function host(lock){
   db=await C.openDB(indexedDB);if(closed){db.close();return}db.onversionchange=()=>{closed=true;db.close();safeTV();saveStatus('저장소 버전 변경 — 창을 닫고 다시 실행',true);controls()};
   const initial=await C.boot(db,()=>localStorage.getItem(C.KEY),slides=>checkImages(slides,(i,n)=>{if(!closed)app.replaceChildren(stage('기존 자료 검증 중',(i+1)+' / '+n+' · 종료/초기화하지 마세요'))},()=>{if(closed)throw Error('페이지 종료')}));
   if(closed)return;s=initial.state;deck=initial.deck;preview=s.index;drawHost();
- }catch(e){app.replaceChildren(stage('저장 데이터 확인 실패',err(e)+' · 기존 자료를 삭제하거나 초기화하지 마세요.'));return}
+ }catch(e){if(!closed)app.replaceChildren(stage('저장 데이터 확인 실패',err(e)+' · 기존 자료를 삭제하거나 초기화하지 마세요.'));return}
  channel.onmessage=e=>{
   const m=e.data;if(!m||typeof m!=='object'||closed)return;
   if(m.type==='hello'&&typeof m.client==='string'&&m.client.length<=100){
@@ -355,7 +355,7 @@ async function host(lock){
 }
 window.addEventListener('pagehide',()=>{
  closed=true;if(importToken&&!importToken.committing){importToken.cancelled=true;importToken.reject?.(Error('페이지 종료'))}
- try{channel.postMessage({type:'closed',epoch})}catch{};db?.close();releaseLock?.();controls();
+ try{channel.postMessage({type:'closed',epoch});channel.close?.()}catch{};db?.close();releaseLock?.();controls();
 });
 window.addEventListener('pageshow',e=>{
  if(e.persisted||closed){closed=true;controls();app.replaceChildren(stage('안전한 재시작 필요','뒤로가기/앞으로가기 복귀: 새로고침(F5) 후 저장 자료를 확인하고 다시 명시 송출하세요. 기존 데이터는 삭제하지 마세요.'))}

@@ -3,7 +3,7 @@
 'use strict';
 const KEY='haru-year-end-v1', STATE='event-state-v3', DECK='event-deck-v3';
 const GAMES=['장소 맞히기','렌즈 맞히기','키워드 사진 찾기'];
-const LIMITS=Object.freeze({pages:120,docBytes:80*1024**2,imageBytes:24*1024**2,inputBytes:120*1024**2,dataChars:160*1024**2,pixels:12000000,side:8192,expandedBytes:512*1024**2,zipEntries:10000,timeoutMs:180000,decodeMs:15000,estimateMs:10000,writeMs:45000,history:20000});
+const LIMITS=Object.freeze({pages:120,docBytes:80*1024**2,imageBytes:24*1024**2,inputBytes:120*1024**2,dataChars:160*1024**2,pixels:12000000,side:8192,expandedBytes:512*1024**2,zipEntries:10000,timeoutMs:180000,decodeMs:15000,estimateMs:10000,openMs:15000,readMs:30000,writeMs:45000,history:20000});
 const clone=x=>JSON.parse(JSON.stringify(x));
 const fail=m=>{throw new Error(m)};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
@@ -19,7 +19,7 @@ const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 function safeImage(v){
  if(typeof v!=='string'||v.length>LIMITS.dataChars)return false;
  const m=/^data:image\/(png|jpeg|jpg|gif|webp|bmp|avif);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(v);
- if(!m)return false;const b=m[2],n=b.length;if(n%4)return false;
+ if(!m||m[0].length!==v.length)return false;const b=m[2],n=b.length;if(n%4)return false;
  const pad=b.endsWith('==')?2:b.endsWith('=')?1:0;
  if(pad&&(alphabet.indexOf(b[n-pad-1])&(pad===2?15:3)))return false;
  const head=[];for(let i=0;i<Math.min(n,64);i+=4){const a=alphabet.indexOf(b[i]),c=alphabet.indexOf(b[i+1]),d=alphabet.indexOf(b[i+2]),e=alphabet.indexOf(b[i+3]);head.push((a<<2)|(c>>4));if(d>=0)head.push(((c&15)<<4)|(d>>2));if(e>=0)head.push(((d&3)<<6)|e)}
@@ -123,14 +123,24 @@ function checkInput(files){
 }
 function checkPixels(w,h){if(!int(w,1,LIMITS.side)||!int(h,1,LIMITS.side)||w*h>LIMITS.pixels)fail('페이지 해상도 한도 초과')}
 function openDB(api){
- return new Promise((ok,no)=>{const r=api.open(KEY,1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('files'))r.result.createObjectStore('files')};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error||Error('DB 열기 실패'));r.onblocked=()=>no(Error('다른 창이 저장소를 점유 중입니다'))});
+ return new Promise((ok,no)=>{
+  const r=api.open(KEY,1);let finished=false;
+  const failOpen=e=>{if(finished)return;finished=true;clearTimeout(timer);no(e)};
+  const timer=setTimeout(()=>failOpen(Error('저장소 열기 시간 초과 — 다른 창을 닫고 새로고침하세요')),LIMITS.openMs);
+  r.onupgradeneeded=()=>{if(finished){r.transaction?.abort();return}if(!r.result.objectStoreNames.contains('files'))r.result.createObjectStore('files')};
+  r.onsuccess=()=>{if(finished){r.result.close();return}finished=true;clearTimeout(timer);ok(r.result)};
+  r.onerror=()=>failOpen(r.error||Error('DB 열기 실패'));r.onblocked=()=>failOpen(Error('다른 창이 저장소를 점유 중입니다'));
+ });
 }
 function readDB(db){
  return new Promise((ok,no)=>{
   const t=db.transaction('files','readonly'),os=t.objectStore('files'),a=os.get(STATE),b=os.get(DECK);let c,done=0;
   function check(){if(++done===2&&a.result===undefined&&b.result===undefined)c=os.get('slides')}
   a.onsuccess=check;b.onsuccess=check;
-  t.oncomplete=()=>ok({state:a.result,deck:b.result,legacy:c?.result});t.onerror=()=>no(t.error||Error('저장소 읽기 실패'));t.onabort=()=>no(t.error||Error('저장소 읽기 취소'));
+  let reason;const timer=setTimeout(()=>{reason=Error('저장소 읽기 시간 초과');try{t.abort()}catch{}},LIMITS.readMs);
+  t.oncomplete=()=>{clearTimeout(timer);ok({state:a.result,deck:b.result,legacy:c?.result})};
+  t.onerror=()=>{reason=reason||t.error||Error('저장소 읽기 실패')};
+  t.onabort=()=>{clearTimeout(timer);no(reason||t.error||Error('저장소 읽기 취소'))};
  });
 }
 function writeDB(db,expected,next,deck){
@@ -138,7 +148,7 @@ function writeDB(db,expected,next,deck){
   const t=db.transaction('files','readwrite'),os=t.objectStore('files'),r=os.get(STATE);let reason;
   // Request abort on delay; wait for the real transaction outcome.
   const timer=setTimeout(()=>{reason=Error('저장 시간 초과 — 트랜잭션 취소');try{t.abort()}catch{}},LIMITS.writeMs);
-  t.oncomplete=()=>{clearTimeout(timer);ok()};t.onerror=()=>{clearTimeout(timer);no(reason||t.error||Error('저장 실패'))};t.onabort=()=>{clearTimeout(timer);no(reason||t.error||Error('저장 취소'))};
+  t.oncomplete=()=>{clearTimeout(timer);ok()};t.onerror=()=>{reason=reason||t.error||Error('저장 실패')};t.onabort=()=>{clearTimeout(timer);no(reason||t.error||Error('저장 취소'))};
   r.onsuccess=()=>{try{
    const current=r.result;
    if(expected===null?current!==undefined:(!current||current.rev!==expected.rev||current.deckId!==expected.deckId))fail('저장 상태 충돌 — 다른 진행자 창을 닫으세요');
