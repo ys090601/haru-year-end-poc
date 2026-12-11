@@ -3,7 +3,7 @@
 'use strict';
 const KEY='haru-year-end-v1', STATE='event-state-v3', DECK='event-deck-v3';
 const GAMES=['장소 맞히기','렌즈 맞히기','키워드 사진 찾기'];
-const LIMITS=Object.freeze({pages:120,docBytes:80*1024**2,imageBytes:24*1024**2,inputBytes:120*1024**2,dataChars:160*1024**2,pixels:12000000,side:8192,expandedBytes:512*1024**2,zipEntries:10000,timeoutMs:180000,history:20000});
+const LIMITS=Object.freeze({pages:120,docBytes:80*1024**2,imageBytes:24*1024**2,inputBytes:120*1024**2,dataChars:160*1024**2,pixels:12000000,side:8192,expandedBytes:512*1024**2,zipEntries:10000,timeoutMs:180000,decodeMs:15000,estimateMs:10000,writeMs:45000,history:20000});
 const clone=x=>JSON.parse(JSON.stringify(x));
 const fail=m=>{throw new Error(m)};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
@@ -14,14 +14,36 @@ const total=p=>p.scores.reduce((a,b)=>a+b,0);
 const validScore=n=>int(n,0,Number.MAX_SAFE_INTEGER);
 const validPoints=n=>int(n,1,1000);
 const safeSum=a=>Array.isArray(a)&&a.length===3&&a.every(validScore)&&Number.isSafeInteger(a.reduce((x,y)=>x+y,0));
-const safeImage=v=>typeof v==='string'&&/^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(v);
+// Canonical Base64 and declared raster signature, without decoding the whole string.
+const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function safeImage(v){
+ if(typeof v!=='string'||v.length>LIMITS.dataChars)return false;
+ const m=/^data:image\/(png|jpeg|jpg|gif|webp|bmp|avif);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(v);
+ if(!m)return false;const b=m[2],n=b.length;if(n%4)return false;
+ const pad=b.endsWith('==')?2:b.endsWith('=')?1:0;
+ if(pad&&(alphabet.indexOf(b[n-pad-1])&(pad===2?15:3)))return false;
+ const head=[];for(let i=0;i<Math.min(n,64);i+=4){const a=alphabet.indexOf(b[i]),c=alphabet.indexOf(b[i+1]),d=alphabet.indexOf(b[i+2]),e=alphabet.indexOf(b[i+3]);head.push((a<<2)|(c>>4));if(d>=0)head.push(((c&15)<<4)|(d>>2));if(e>=0)head.push(((d&3)<<6)|e)}
+ const starts=(bytes,at=0)=>bytes.every((x,i)=>head[at+i]===x),ascii=(s,at=0)=>starts([...s].map(c=>c.charCodeAt(0)),at);
+ switch(m[1].toLowerCase()){
+  case 'png':return starts([137,80,78,71,13,10,26,10,0,0,0,13])&&ascii('IHDR',12);
+  case 'jpeg':case 'jpg':return starts([255,216,255]);
+  case 'gif':return ascii('GIF87a')||ascii('GIF89a');
+  case 'webp':return ascii('RIFF')&&ascii('WEBP',8);
+  case 'bmp':return ascii('BM');
+  case 'avif':return ascii('ftyp',4)&&(ascii('avif',8)||ascii('avis',8)||[16,20,24,28,32,36,40,44].some(i=>ascii('avif',i)||ascii('avis',i)));
+  default:return false;
+ }
+}
 function validateSlides(slides){
- if(!Array.isArray(slides)||slides.some(x=>!x||!text(x.name,1000)||!safeImage(x.data)))fail('슬라이드 저장 데이터 형식 오류 (원본 보존)');
+ if(!Array.isArray(slides)||slides.some(x=>!x||!text(x.name,1000)||!safeImage(x.data)))fail('슬라이드 Base64 또는 이미지 서명 오류 (원본 보존)');
  return slides;
 }
 function defaults(deckId=id()){return {schema:3,rev:0,deckId,players:Array.from({length:14},(_,i)=>player(i+1)),game:0,points:[1,1,1],index:0,fit:'contain',answerMap:{},answer:'',history:[]}}
 function validateMap(m,n){
  if(!m||typeof m!=='object'||Array.isArray(m)||Object.entries(m).some(([k,v])=>!/^(0|[1-9]\d*)$/.test(k)||!int(Number(k),0,n-1)||!int(v,0,n-1)||Number(k)===v))fail('정답 연결 범위 또는 형식 오류');
+ const questions=new Set(Object.keys(m).map(Number));
+ if(Object.values(m).some(v=>questions.has(v)))fail('정답 연결 오류: 문제·정답 역할 중복 또는 순환 연결은 허용되지 않습니다');
+ return m;
 }
 function validate(s,n){
  if(!s||s.schema!==3||!int(s.rev,0,Number.MAX_SAFE_INTEGER)||!text(s.deckId,100)||!s.deckId)fail('상태 버전 오류');
@@ -67,7 +89,11 @@ function reset(s){addHistory(s,{type:'barrier',at:Date.now()});s.players.forEach
 function isAnswer(s,index){return Object.values(s.answerMap).includes(index)}
 function replacement(s,deckId){const x=clone(s);x.deckId=deckId;x.index=0;x.answerMap={};x.answer='';return x}
 function csvCell(x){
- let v=String(x);if(typeof x==='string'&&/^[=+\-@\t\r\n]/.test(v.normalize('NFKC').replace(/^[\s\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+(?=[=+\-@])/u,'')))v="'"+v;
+ let v=String(x);
+ if(typeof x==='string'){
+  v=v.replace(/[\u0000-\u001f\u007f-\u009f]/g,'');
+  if(/^[=+\-@]/.test(v.normalize('NFKC').replace(/^[\s\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/u,'')))v="'"+v;
+ }
  return '"'+v.replace(/"/g,'""')+'"';
 }
 function csv(s){
@@ -110,7 +136,9 @@ function readDB(db){
 function writeDB(db,expected,next,deck){
  return new Promise((ok,no)=>{
   const t=db.transaction('files','readwrite'),os=t.objectStore('files'),r=os.get(STATE);let reason;
-  t.oncomplete=ok;t.onerror=()=>no(reason||t.error||Error('저장 실패'));t.onabort=()=>no(reason||t.error||Error('저장 취소'));
+  // Request abort on delay; wait for the real transaction outcome.
+  const timer=setTimeout(()=>{reason=Error('저장 시간 초과 — 트랜잭션 취소');try{t.abort()}catch{}},LIMITS.writeMs);
+  t.oncomplete=()=>{clearTimeout(timer);ok()};t.onerror=()=>{clearTimeout(timer);no(reason||t.error||Error('저장 실패'))};t.onabort=()=>{clearTimeout(timer);no(reason||t.error||Error('저장 취소'))};
   r.onsuccess=()=>{try{
    const current=r.result;
    if(expected===null?current!==undefined:(!current||current.rev!==expected.rev||current.deckId!==expected.deckId))fail('저장 상태 충돌 — 다른 진행자 창을 닫으세요');
@@ -118,14 +146,15 @@ function writeDB(db,expected,next,deck){
   }catch(e){reason=e;try{t.abort()}catch{no(e)}}};
  });
 }
-async function boot(db,legacyRead){
+async function boot(db,legacyRead,checkImages=async()=>{}){
  const x=await readDB(db);
  if(x.state!==undefined||x.deck!==undefined){
   if(!x.state||!x.deck||x.state.deckId!==x.deck.id)fail('저장 자료/상태 불일치 — 자동 초기화 금지');
-  validateSlides(x.deck.slides);validate(x.state,x.deck.slides.length);return {state:x.state,deck:x.deck};
+  validateSlides(x.deck.slides);validate(x.state,x.deck.slides.length);await checkImages(x.deck.slides);return {state:x.state,deck:x.deck};
  }
  const slides=x.legacy===undefined?[]:x.legacy;
  const state=migrate(legacyRead(),slides),deck={id:state.deckId,slides};
+ await checkImages(slides);
  await writeDB(db,null,state,deck);return {state,deck};
 }
 async function commit(db,current,next,deck,oldDeck){
@@ -134,6 +163,6 @@ async function commit(db,current,next,deck,oldDeck){
  next.rev=current.rev+1;validate(next,nextDeck.slides.length);if(deck)validateSlides(deck.slides);
  await writeDB(db,current,next,deck);return next;
 }
-const api={KEY,STATE,DECK,GAMES,LIMITS,clone,id,int,validPoints,validScore,safeImage,validateSlides,validate,defaults,migrate,rank,topRows,adjust,undo,resize,reset,isAnswer,replacement,csvCell,csv,projection,validProjection,checkInput,checkPixels,openDB,readDB,writeDB,boot,commit};
+const api={KEY,STATE,DECK,GAMES,LIMITS,clone,id,int,validPoints,validScore,safeImage,validateSlides,validateMap,validate,defaults,migrate,rank,topRows,adjust,undo,resize,reset,isAnswer,replacement,csvCell,csv,projection,validProjection,checkInput,checkPixels,openDB,readDB,writeDB,boot,commit};
 root.HaruCore=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

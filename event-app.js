@@ -31,8 +31,22 @@ function rankView(p){
 }
 function view(p){if(p.mode==='slide')return image(p.data,p.fit);if(p.mode==='answer')return stage('정답 공개',p.text||'정답');if(p.mode==='ranking')return rankView(p);return stage('하루, 이야기 송년회','잠시만 기다려 주세요.')}
 function packet(p){return C.validProjection(p)}
+function bounded(p,ms,message){
+ let timer;return Promise.race([p,new Promise((_,no)=>{timer=setTimeout(()=>no(Error(message)),ms)})]).finally(()=>clearTimeout(timer));
+}
+async function decodeStored(data){
+ if(!C.safeImage(data))throw Error('Base64/이미지 서명 오류');
+ const img=el('img');try{img.src=data;await bounded(img.decode(),C.LIMITS.decodeMs,'이미지 디코딩 시간 초과');C.checkPixels(img.naturalWidth,img.naturalHeight)}
+ finally{img.removeAttribute('src')}
+}
+async function checkImages(slides,onProgress=()=>{},check=()=>{}){
+ const start=Date.now();for(let i=0;i<slides.length;i++){
+  check();if(Date.now()-start>C.LIMITS.timeoutMs)throw Error('전체 이미지 검증 시간 초과');
+  onProgress(i,slides.length);try{await decodeStored(slides[i].data)}catch(e){throw Error((i+1)+'번 슬라이드 이미지 오류: '+err(e))}check();
+ }
+}
 if(audience){
- const client=C.id();let epoch=null,seq=-1,last=0,connected=false,renderedSeq=-1,generation=0;
+ const client=C.id();let epoch=null,seq=-1,last=0,connected=false,renderedSeq=-1,generation=0,suspended=false;
  app.className='audience';
  function ack(){channel.postMessage({type:'ack',client,epoch,seq})}
  function render(p,shouldAck=false){
@@ -47,7 +61,7 @@ if(audience){
  function safe(){connected=false;epoch=null;seq=-1;renderedSeq=-1;render(wait());hello()}
  render(wait());
  channel.onmessage=e=>{
-  const m=e.data;if(!m||typeof m!=='object')return;
+  const m=e.data;if(suspended||!m||typeof m!=='object')return;
   if(m.type==='welcome'&&m.client===client&&typeof m.epoch==='string'&&C.int(m.seq,0,Number.MAX_SAFE_INTEGER)){
    epoch=m.epoch;seq=m.seq;renderedSeq=-1;connected=true;last=Date.now();render(wait(),true);return;
   }
@@ -58,7 +72,9 @@ if(audience){
    if(m.seq!==seq){safe();return}last=Date.now();if(renderedSeq===seq)ack();
   }else if(m.type==='closed')safe();
  };
- setInterval(()=>{if(!connected||Date.now()-last>8000)safe()},2500);
+ setInterval(()=>{if(!suspended&&(!connected||Date.now()-last>8000))safe()},2500);
+ window.addEventListener('pagehide',()=>{suspended=true;connected=false;render(wait())});
+ window.addEventListener('pageshow',e=>{if(e.persisted||suspended){suspended=false;safe()}});
  document.addEventListener('dblclick',()=>full().catch(()=>{}));
  document.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='f')full().catch(()=>{})});
  hello();return;
@@ -67,7 +83,7 @@ if(audience){
 if(!navigator.locks?.request){app.append(stage('진행자 사용 불가','Web Locks 지원 Chrome/Edge 일반 창이 필요합니다. 기존 자료는 변경하지 않았습니다.'));return}
 app.append(stage('저장소 확인 중','초기 로딩이 끝날 때까지 조작할 수 없습니다.'));
 const epoch=C.id();let seq=0,live=wait(),ack=0,ackSeq=-1,client=null,db,s,deck,preview=0,busy=false,importing=false,importToken=null,importBlocked=false,popup=null,closed=false;
-let awardRows=null,awardStep=0;
+let awardRows=null,awardStep=0,namePending=null,nameBusy=false,scoreQueued=false,releaseLock=null;
 function status(t){if($('status'))$('status').textContent=t}
 function saveStatus(t,bad=false){if($('saveStatus')){$('saveStatus').textContent=t;$('saveStatus').classList.toggle('error',bad)}}
 function connectStatus(){if(!$('connection'))return;$('connection').textContent=client&&Date.now()-ack<8000&&ackSeq===seq?'TV 수신 확인 · '+liveLabel():client&&Date.now()-ack<8000?'TV 수신 대기 · '+liveLabel():'TV 연결 미확인 · '+liveLabel()}
@@ -80,20 +96,23 @@ function controls(){
   if(x.id==='cancelImport'){x.disabled=!importing||!importToken||importToken.committing;return}
   if(x.id==='openAudience'||x.id==='waitTV'){x.disabled=closed;return}
   if(x.id==='upload'){x.disabled=blocked||importBlocked;return}
+  if(x.dataset?.scoreButton==='1'&&nameBusy&&!closed&&!importing){x.disabled=scoreQueued;return}
   x.disabled=blocked;
  });
 }
 async function change(mut,{newDeck=null,redraw=true,success='저장 완료'}={}){
  if(busy||closed||importing&&!newDeck)return false;
  busy=true;controls();saveStatus('저장 중…');
+ const slow=setTimeout(()=>saveStatus('저장 지연 — 결과 확인 중. 재시도/창 닫기 금지',true),10000);
  try{
   const n=C.clone(s);mut(n);await C.commit(db,s,n,newDeck,deck);
   s=n;if(newDeck)deck=newDeck;
+  if(closed){saveStatus('페이지 복귀/종료 중 저장 결과 확인 필요 — 새로고침하세요',true);return false}
   saveStatus(success);
   if(redraw){try{drawData()}catch(e){closed=true;safeTV();saveStatus('저장은 완료되었으나 화면 갱신 실패 — 새로고침하여 확인: '+err(e),true);return false}}
   return true;
  }catch(e){safeTV();saveStatus('저장 실패 — 이전 확정 상태 유지: '+err(e),true);return false}
- finally{busy=false;controls()}
+ finally{clearTimeout(slow);busy=false;controls()}
 }
 function show(p){if(busy||importing||closed)return;try{announce(p)}catch(e){safeTV();status('송출 실패: '+err(e))}}
 function openAudience(){
@@ -120,11 +139,29 @@ function drawPlayers(){
  const box=$('players');box.replaceChildren();
  s.players.forEach(p=>{
   const card=el('div',undefined,'player'),name=el('input');name.value=p.name;name.maxLength=500;name.setAttribute('aria-label',p.id+'번 이름');
-  name.onchange=()=>change(n=>{n.players.find(q=>q.id===p.id).name=name.value});
+  name.onchange=()=>{
+   if(busy||closed||importing){status('이름 저장 대기 중 — 저장 완료 후 다시 입력하세요');return}
+   const value=name.value;nameBusy=true;
+   // Preserve score button DOM during blur; queue the next score intent after name commit.
+   namePending=(async()=>{const ok=await change(n=>{n.players.find(q=>q.id===p.id).name=value},{redraw:false});
+    if(ok)drawRanks();else name.value=s.players.find(q=>q.id===p.id).name;return ok
+   })().finally(()=>{nameBusy=false;namePending=null;controls()});
+  };
   const score=el('strong',p.scores.reduce((a,b)=>a+b,0)+'점'),bar=el('div',undefined,'bar');
-  function adj(sign){const v=Number($('points').value);if(!C.validPoints(v)){status('배점은 1~1000 정수만 가능합니다');return}
-   change(n=>{n.points[n.game]=v;C.adjust(n,p.id,sign,v)})}
-  bar.append(el('small',p.scores[s.game]+'점'),button('−',()=>adj(-1)),button('+ 점수',()=>adj(1),true));
+  async function adj(sign){
+   const v=Number($('points').value),game=s.game;if(!C.validPoints(v)){status('배점은 1~1000 정수만 가능합니다');return}
+   if(closed||importing||scoreQueued||busy&&!namePending){status('점수 미반영 — 저장/처리 완료 후 다시 입력하세요');return}
+   const pending=namePending;
+   if(pending){scoreQueued=true;controls();status('이름 저장 후 요청한 점수 1건을 처리합니다');
+    try{if(!await pending||closed){status('이름 저장 실패/중단 — 요청 점수 미반영, 다시 확인하세요');return}}
+    finally{scoreQueued=false;controls()}
+   }
+   if(closed||busy||importing||s.game!==game){status('점수 미반영 — 현재 게임 및 저장 상태를 확인하세요');return}
+   await change(n=>{n.points[game]=v;C.adjust(n,p.id,sign,v)});
+  }
+  const minus=button('−',()=>adj(-1)),plus=button('+ 점수',()=>adj(1),true);
+  minus.dataset.scoreButton=plus.dataset.scoreButton='1';
+  bar.append(el('small',p.scores[s.game]+'점'),minus,plus);
   card.append(el('small',String(p.id).padStart(2,'0')),name,score,bar);box.append(card);
  });
 }
@@ -171,12 +208,16 @@ function drawHost(){
  $('liveButtons').append(button('준비 슬라이드 송출',publishSlide,true),button('연결된 정답 공개',publishAnswer,true));
  $('upload').onchange=e=>upload(Array.from(e.target.files));
  $('cancelImport').onclick=()=>{if(importToken&&!importToken.committing){importToken.cancelled=true;importToken.reject?.(Error('사용자 변환 취소'))}};
- $('mapSave').append(button('연결 저장',()=>{const i=preview,v=$('mapping').value;if(!deck.slides[i])return;change(n=>{if(v==='')delete n.answerMap[i];else n.answerMap[i]=Number(v)})}));
+ $('mapSave').append(button('연결 저장',()=>{const i=preview,v=$('mapping').value;if(!deck.slides[i])return;
+  try{const map={...s.answerMap};if(v==='')delete map[i];else map[i]=Number(v);C.validateMap(map,deck.slides.length);change(n=>{n.answerMap=map})}
+  catch(e){status(err(e)+' — 기존 연결 유지');drawPreview()}
+ }));
  $('batchSave').append(button('일괄 연결 검토·적용',()=>{
   try{const pairs=$('batchMap').value.trim().split(/\n+/).map(x=>{const m=/^\s*(\d+)\s*:\s*(\d+)\s*$/.exec(x);if(!m)throw Error('문제번호:정답번호 형식으로 입력하세요');return [Number(m[1])-1,Number(m[2])-1]});
    if(pairs.length>C.LIMITS.pages||new Set(pairs.map(x=>x[0])).size!==pairs.length||pairs.some(([a,b])=>!C.int(a,0,deck.slides.length-1)||!C.int(b,0,deck.slides.length-1)||a===b))throw Error('중복 문제번호/범위/자기 연결을 확인하세요');
-   if(confirm('다음 연결 '+pairs.length+'건을 기존 연결에 적용할까요?\n'+pairs.map(([a,b])=>(a+1)+' → '+(b+1)).join('\n')))change(n=>pairs.forEach(([a,b])=>n.answerMap[a]=b));
-  }catch(e){status(err(e))}
+   const map={...s.answerMap};pairs.forEach(([a,b])=>map[a]=b);C.validateMap(map,deck.slides.length);
+   if(confirm('다음 연결 '+pairs.length+'건을 기존 연결에 적용할까요?\n'+pairs.map(([a,b])=>(a+1)+' → '+(b+1)).join('\n')))change(n=>{n.answerMap=map});
+  }catch(e){status(err(e)+' — 기존 연결 유지')}
  }));
  $('answer').value=s.answer;
  $('reveal').append(button('텍스트 정답 공개',async()=>{const v=$('answer').value;if(!v.trim())return status('정답 텍스트를 입력하세요');if(!confirm('텍스트 정답을 TV에 공개할까요?'))return;const intent=seq;if(await change(n=>n.answer=v,{redraw:false})){if(seq!==intent)return status('공개 요청 취소 — 다시 명시 공개하세요.');awardRows=null;awardStep=0;show(C.projection('answer',s.fit,{text:v}))}},true));
@@ -273,13 +314,19 @@ async function upload(files){
   const next=[];
   const stop=new Promise((_,reject)=>{t.reject=reject;timer=setTimeout(()=>{t.cancelled=true;reject(Error('변환 시간 한도 초과'))},C.LIMITS.timeoutMs)});
   work=(async()=>{if(selected.kind==='IMAGE'){for(let i=0;i<selected.files.length;i++){guard(t);progress(i,selected.files.length,'이미지 처리 '+(i+1)+' / '+selected.files.length);const f=selected.files[i];push(next,f.name,await readImage(f),t)}}else await importDeck(selected.files[0],selected.kind,next,t)})();
-  work.then(()=>settled=true,()=>settled=true);await Promise.race([work,stop]);clearTimeout(timer);guard(t);
+  work.then(()=>settled=true,()=>settled=true);await Promise.race([work,stop]);guard(t);
   if(!next.length)throw Error('등록할 자료 없음');
-  if(navigator.storage?.estimate){try{const q=await navigator.storage.estimate();if(Number.isFinite(q.quota)&&Number.isFinite(q.usage)&&q.quota-q.usage<t.chars*2)throw Error('저장 공간 사전 검사: 여유 부족')}catch(e){if(err(e).includes('여유 부족'))throw e}}
-  guard(t);t.committing=true;controls();progress(0,0,'자료와 상태를 원자 저장 중…');
+  settled=false;work=checkImages(next,(i,n)=>progress(i,n,'이미지 무결성 확인 '+(i+1)+' / '+n),()=>guard(t));
+  work.then(()=>settled=true,()=>settled=true);await Promise.race([work,stop]);guard(t);
+  if(navigator.storage?.estimate){
+   progress(0,0,'저장 공간 확인 중…');
+   const q=await Promise.race([bounded(navigator.storage.estimate(),C.LIMITS.estimateMs,'저장 공간 확인 시간 초과'),stop]);
+   if(Number.isFinite(q.quota)&&Number.isFinite(q.usage)&&q.quota-q.usage<t.chars*2)throw Error('저장 공간 사전 검사: 여유 부족');
+  }
+  guard(t);clearTimeout(timer);t.committing=true;controls();progress(0,0,'자료와 상태를 원자 저장 중… 결과 확인 전 재시도 금지');
   const nd={id:C.id(),slides:next};
   const ok=await change(n=>Object.assign(n,C.replacement(n,nd.id)),{newDeck:nd,redraw:false,success:'자료 및 상태 저장 완료'});
-  if(!ok){progress(0,1,'저장 실패 — 기존 자료 및 정답 연결 유지');return}
+  if(!ok){progress(0,1,closed?'페이지 종료/복귀 — 새로고침 후 저장 결과를 확인하세요':'저장 실패 — 기존 자료 및 정답 연결 유지');return}
   preview=0;$('answer').value='';safeTV();
   try{drawData();progress(next.length,next.length,next.length+'장 등록 완료 — TV 대기, 원본 비교 필요')}
   catch(e){closed=true;saveStatus('자료 저장 완료 후 화면 갱신 실패 — 새로고침하여 확인',true);progress(0,1,'저장 후 화면 오류: '+err(e));}
@@ -291,8 +338,9 @@ async function upload(files){
 async function host(lock){
  if(!lock){app.replaceChildren(stage('다른 진행자 창이 열려 있습니다','기존 진행자 창을 닫은 뒤 새로고침하세요. 이 창은 저장하지 않습니다.'));return}
  try{
-  db=await C.openDB(indexedDB);db.onversionchange=()=>{closed=true;db.close();safeTV();saveStatus('저장소 버전 변경 — 창을 닫고 다시 실행',true);controls()};
-  const initial=await C.boot(db,()=>localStorage.getItem(C.KEY));s=initial.state;deck=initial.deck;preview=s.index;drawHost();
+  db=await C.openDB(indexedDB);if(closed){db.close();return}db.onversionchange=()=>{closed=true;db.close();safeTV();saveStatus('저장소 버전 변경 — 창을 닫고 다시 실행',true);controls()};
+  const initial=await C.boot(db,()=>localStorage.getItem(C.KEY),slides=>checkImages(slides,(i,n)=>{if(!closed)app.replaceChildren(stage('기존 자료 검증 중',(i+1)+' / '+n+' · 종료/초기화하지 마세요'))},()=>{if(closed)throw Error('페이지 종료')}));
+  if(closed)return;s=initial.state;deck=initial.deck;preview=s.index;drawHost();
  }catch(e){app.replaceChildren(stage('저장 데이터 확인 실패',err(e)+' · 기존 자료를 삭제하거나 초기화하지 마세요.'));return}
  channel.onmessage=e=>{
   const m=e.data;if(!m||typeof m!=='object'||closed)return;
@@ -302,9 +350,15 @@ async function host(lock){
   else if(m.type==='outputError'&&m.client===client&&m.epoch===epoch&&m.seq===seq){safeTV();status('참가자 이미지 출력 오류 — TV 대기. 원본과 자료를 확인하세요.')}
  };
  setInterval(()=>{if(closed)return;try{channel.postMessage({type:'heartbeat',epoch,seq});connectStatus()}catch{}},2000);
- window.addEventListener('pagehide',()=>{closed=true;try{channel.postMessage({type:'closed',epoch})}catch{};db.close()},{once:true});
- // Keep the exclusive lock for the lifetime of this document. Browser releases it on close.
- await new Promise(()=>{});
+ // BFCache must not reuse a closed DB or released writer lock.
+ await new Promise(resolve=>{releaseLock=resolve});
 }
+window.addEventListener('pagehide',()=>{
+ closed=true;if(importToken&&!importToken.committing){importToken.cancelled=true;importToken.reject?.(Error('페이지 종료'))}
+ try{channel.postMessage({type:'closed',epoch})}catch{};db?.close();releaseLock?.();controls();
+});
+window.addEventListener('pageshow',e=>{
+ if(e.persisted||closed){closed=true;controls();app.replaceChildren(stage('안전한 재시작 필요','뒤로가기/앞으로가기 복귀: 새로고침(F5) 후 저장 자료를 확인하고 다시 명시 송출하세요. 기존 데이터는 삭제하지 마세요.'))}
+});
 try{await navigator.locks.request(C.KEY+'-writer-v3',{ifAvailable:true,mode:'exclusive'},host)}catch(e){app.replaceChildren(stage('진행자 초기화 실패',err(e)+' · 기존 자료는 초기화하지 마세요.'))}
 })();
