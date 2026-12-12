@@ -102,6 +102,7 @@ function csv(s){
 }
 function projection(mode,fit,detail={}){
  if(mode==='slide'){if(!safeImage(detail.data))fail('공개 이미지 오류');return {mode,fit,data:detail.data}}
+ if(mode==='keyword'){const v=detail.text;if(typeof v!=='string'||!v.trim()||v.length>60)fail('키워드는 1~60자');return {mode,fit:'contain',text:v.trim()}}
  if(mode==='answer')return {mode,fit,text:String(detail.text||'')};
  if(mode==='ranking')return {mode,fit,top:!!detail.top,rows:detail.rows.map(r=>({name:r.name,total:r.total,rank:r.rank}))};
  return {mode:'wait',fit:'contain'};
@@ -110,6 +111,7 @@ function validProjection(p){
  if(!p||!['contain','cover'].includes(p.fit))return false;
  if(p.mode==='wait')return true;
  if(p.mode==='slide')return safeImage(p.data);
+ if(p.mode==='keyword')return text(p.text,60)&&!!p.text.trim();
  if(p.mode==='answer')return text(p.text,2000);
  return p.mode==='ranking'&&typeof p.top==='boolean'&&Array.isArray(p.rows)&&p.rows.length<=100&&p.rows.every(r=>r&&text(r.name,500)&&validScore(r.total)&&int(r.rank,1,100));
 }

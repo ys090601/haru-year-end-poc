@@ -145,6 +145,16 @@ async function run(coreSrc,appSrc){
   t.onabort();await pending;assert(outcome.includes('시간 초과')&&timers.size===0,'abort outcome confirmed');
   globalThis.HaruCore=C;
  });
+ await check('K01',async()=>{
+ const a=context(store,b,{audience:true});await flush(200);const before=prior(),count=b.messages.filter(m=>m.type==='public').length;
+ h.ids.keyword.value='가상 키워드';await flush();eq(b.messages.filter(m=>m.type==='public').length,count,'draft private');
+ await h.click('키워드 공개');const msg=b.messages.filter(m=>m.type==='public').at(-1);eq(msg.payload,{mode:'keyword',fit:'contain',text:'가상 키워드'},'keyword-only packet');
+ eq(a.root.children[0].children[0].textContent,'가상 키워드','keyword-only DOM');eq(prior(),before,'no storage mutation');
+ h.ids.keyword.value=' ';await h.click('키워드 공개');eq(b.messages.filter(m=>m.type==='public').at(-1).payload,msg.payload,'blank rejected');
+ h.ids.keyword.value='새 키워드';await h.click('키워드 공개');eq(a.root.children[0].children[0].textContent,'새 키워드','replace keyword');
+ await h.click('TV 대기');eq(b.messages.filter(m=>m.type==='public').at(-1).payload.mode,'wait','return to wait');
+ assert(!C.validProjection({mode:'keyword',fit:'contain',text:'x'.repeat(61)}),'length check');
+ });
  await check('D08',async()=>{
   const before=prior();h.listeners.pagehide();h.listeners.pageshow({persisted:true});
   assert(h.root.children[0].children.some(x=>x.textContent.includes('재시작 필요')),'explicit restart 안내');eq(prior(),before,'page restore no write');
